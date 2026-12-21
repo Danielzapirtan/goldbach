@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Goldbach Partition Finder</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.5 system-ui, sans-serif;
+      background: #f4f6f8;
+      color: #17212b;
+    }
+
+    body {
+      box-sizing: border-box;
+      max-width: 46rem;
+      margin: 0 auto;
+      padding: 3rem 1.25rem;
+    }
+
+    main {
+      padding: 2rem;
+      background: #fff;
+      border: 1px solid #d5dce3;
+      border-radius: 0.75rem;
+      box-shadow: 0 0.5rem 1.5rem #17212b0d;
+    }
+
+    h1 { margin-top: 0; }
+    p { color: #425466; }
+    label { display: block; margin: 1.5rem 0 0.4rem; font-weight: 650; }
+
+    input {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 0.7rem 0.8rem;
+      border: 1px solid #8795a1;
+      border-radius: 0.35rem;
+      font: inherit;
+    }
+
+    .actions { display: flex; gap: 0.75rem; margin-top: 1rem; }
+
+    button {
+      padding: 0.65rem 1rem;
+      border: 0;
+      border-radius: 0.35rem;
+      background: #0759a5;
+      color: white;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    button:disabled { cursor: not-allowed; opacity: 0.55; }
+    button.secondary { background: #536575; }
+
+    #status {
+      display: block;
+      min-height: 3rem;
+      margin-top: 1.5rem;
+      padding: 1rem;
+      overflow-wrap: anywhere;
+      border-radius: 0.35rem;
+      background: #eef3f7;
+    }
+
+    .note { margin-bottom: 0; font-size: 0.92rem; }
+
+    @media (max-width: 34rem) {
+      body { padding: 1rem 0.75rem; }
+      main { padding: 1.25rem; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Goldbach Partition Finder</h1>
+    <p>Find the partition with the smallest possible prime on the left.</p>
+
+    <form id="search-form" novalidate>
+      <label for="number">Even integer greater than 5</label>
+      <input id="number" name="number" type="text" inputmode="numeric"
+             autocomplete="off" spellcheck="false" placeholder="For example: 100">
+      <div class="actions">
+        <button id="start" type="submit">Find partition</button>
+        <button id="stop" class="secondary" type="button" disabled>Pause</button>
+      </div>
+    </form>
+
+    <output id="status" aria-live="polite">Enter an even integer to begin.</output>
+    <p class="note">
+      Searches run in a background worker and save progress in browser storage.
+      Exact primality checks use trial division, so very large inputs may take
+      far longer than practical. Browser storage cannot extend the maximum
+      size of a JavaScript BigInt or guarantee unlimited space.
+    </p>
+  </main>
+
+  <script>
+    "use strict";
+
+    function goldbachWorker() {
+      const databaseName = "goldbach-search";
+      const storeName = "state";
+      let stopped = false;
+      let active = false;
+      let currentCandidate = "3";
+
+      function openDatabase() {
+        return new Promise((resolve, reject) => {
+          const request = indexedDB.open(databaseName, 1);
+          request.onupgradeneeded = () => {
+            request.result.createObjectStore(storeName, { keyPath: "key" });
+          };
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+      }
+
+      async function readRecord(key) {
+        const db = await openDatabase();
+        return new Promise((resolve, reject) => {
+          const transaction = db.transaction(storeName, "readonly");
+          const request = transaction.objectStore(storeName).get(key);
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+          transaction.oncomplete = () => db.close();
+          transaction.onerror = () => {
+            db.close();
+            reject(transaction.error);
+          };
+        });
+      }
+
+      async function writeRecords(records) {
+        const db = await openDatabase();
+        return new Promise((resolve, reject) => {
+          const transaction = db.transaction(storeName, "readwrite");
+          const store = transaction.objectStore(storeName);
+          for (const record of records) store.put(record);
+          transaction.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          transaction.onerror = () => {
+            db.close();
+            reject(transaction.error);
+          };
+          transaction.onabort = () => {
+            db.close();
+            reject(transaction.error);
+          };
+        });
+      }
+
+      function yieldToWorkerEvents() {
+        return new Promise(resolve => setTimeout(resolve, 0));
+      }
+
+      async function isPrime(number) {
+        if (number < 2n) return false;
+        const smallPrimes = [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n];
+        for (const prime of smallPrimes) {
+          if (number === prime) return true;
+          if (number % prime === 0n) return false;
+        }
+
+        let divisor = 41n;
+        let stepIndex = 0;
+        const wheelSteps = [2n, 4n, 2n, 4n, 6n, 2n, 6n, 4n];
+        let divisions = 0;
+        while (divisor * divisor <= number) {
+          if (number % divisor === 0n) return false;
+          divisor += wheelSteps[stepIndex];
+          stepIndex = (stepIndex + 1) % wheelSteps.length;
+          divisions += 1;
+          if (divisions % 2048 === 0) {
+            await yieldToWorkerEvents();
+            if (stopped) return null;
+          }
+        }
+        return true;
+      }
+
+      async function loadState() {
+        try {
+          const inputRecord = await readRecord("input");
+          const cursorRecord = await readRecord("cursor");
+          postMessage({
+            type: "ready",
+            input: inputRecord ? inputRecord.value : "",
+            cursor: cursorRecord ? cursorRecord.value : null
+          });
+        } catch (error) {
+          postMessage({ type: "error", message: `Could not read saved progress: ${error.message}` });
+        }
+      }
+
+      async function search(input, startAt) {
+        active = true;
+        stopped = false;
+        currentCandidate = startAt;
+
+        try {
+          const number = BigInt(input);
+          let candidate = BigInt(startAt);
+          let checked = 0;
+
+          await writeRecords([
+            { key: "input", value: input },
+            { key: "cursor", value: candidate.toString() }
+          ]);
+          postMessage({ type: "progress", candidate: candidate.toString(), checked });
+
+          while (candidate <= number / 2n) {
+            currentCandidate = candidate.toString();
+            if (stopped) {
+              await writeRecords([{ key: "cursor", value: currentCandidate }]);
+              postMessage({ type: "paused", candidate: currentCandidate });
+              return;
+            }
+
+            const leftIsPrime = await isPrime(candidate);
+            if (stopped) {
+              await writeRecords([{ key: "cursor", value: currentCandidate }]);
+              postMessage({ type: "paused", candidate: currentCandidate });
+              return;
+            }
+
+            if (leftIsPrime) {
+              const right = number - candidate;
+              const rightIsPrime = await isPrime(right);
+              if (stopped) {
+                await writeRecords([{ key: "cursor", value: currentCandidate }]);
+                postMessage({ type: "paused", candidate: currentCandidate });
+                return;
+              }
+              if (rightIsPrime) {
+                await writeRecords([{ key: "cursor", value: "" }]);
+                postMessage({
+                  type: "found",
+                  left: candidate.toString(),
+                  right: right.toString(),
+                  number: input
+                });
+                return;
+              }
+            }
+
+            candidate += 2n;
+            checked += 1;
+            if (checked % 64 === 0) {
+              currentCandidate = candidate.toString();
+              await writeRecords([{ key: "cursor", value: currentCandidate }]);
+              postMessage({ type: "progress", candidate: currentCandidate, checked });
+              await yieldToWorkerEvents();
+            }
+          }
+
+          await writeRecords([{ key: "cursor", value: "" }]);
+          postMessage({ type: "counterexample", number: input });
+        } catch (error) {
+          postMessage({ type: "error", message: `Search stopped: ${error.message}` });
+        } finally {
+          active = false;
+        }
+      }
+
+      onmessage = event => {
+        const message = event.data;
+        if (message.type === "load") {
+          loadState();
+        } else if (message.type === "start" && !active) {
+          search(message.input, message.cursor);
+        } else if (message.type === "stop" && active) {
+          stopped = true;
+        }
+      };
+    }
+
+    const form = document.querySelector("#search-form");
+    const input = document.querySelector("#number");
+    const startButton = document.querySelector("#start");
+    const stopButton = document.querySelector("#stop");
+    const status = document.querySelector("#status");
+    const workerUrl = URL.createObjectURL(
+      new Blob([`(${goldbachWorker.toString()})()`], { type: "text/javascript" })
+    );
+    const worker = new Worker(workerUrl);
+    URL.revokeObjectURL(workerUrl);
+    let savedInput = "";
+    let savedCursor = null;
+    let searching = false;
+
+    worker.onmessage = event => {
+      const message = event.data;
+      if (message.type === "ready") {
+        savedInput = message.input;
+        savedCursor = message.cursor;
+        if (savedInput) input.value = savedInput;
+        if (savedCursor) {
+          status.textContent = `Saved progress found. Resume from candidate ${savedCursor} by submitting the same number.`;
+        }
+      } else if (message.type === "progress") {
+        status.textContent = `Searching in ascending order. Next candidate: ${message.candidate}. Candidates checked: ${message.checked}. Progress is saved.`;
+      } else if (message.type === "found") {
+        searching = false;
+        setButtons(false);
+        savedCursor = null;
+        status.textContent = `Partition found: ${message.left} + ${message.right} = ${message.number}. The left prime is the smallest possible.`;
+      } else if (message.type === "counterexample") {
+        searching = false;
+        setButtons(false);
+        savedCursor = null;
+        status.textContent = `Counterexample: no prime partition exists for ${message.number}. The exhaustive search completed.`;
+      } else if (message.type === "paused") {
+        searching = false;
+        savedCursor = message.candidate;
+        setButtons(false);
+        status.textContent = `Paused. Progress saved; submit the same number to resume from ${message.candidate}.`;
+      } else if (message.type === "error") {
+        searching = false;
+        setButtons(false);
+        status.textContent = message.message;
+      }
+    };
+
+    function setButtons(running) {
+      startButton.disabled = running;
+      stopButton.disabled = !running;
+    }
+
+    worker.postMessage({ type: "load" });
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const value = input.value.trim();
+      if (!/^[0-9]+$/.test(value)) {
+        status.textContent = "Enter a whole number using decimal digits only.";
+        return;
+      }
+
+      let number;
+      try {
+        number = BigInt(value);
+      } catch {
+        status.textContent = "This value is too large for this browser to represent as a BigInt.";
+        return;
+      }
+      if (number <= 5n || number % 2n !== 0n) {
+        status.textContent = "Enter an even integer greater than 5.";
+        return;
+      }
+
+      const normalized = number.toString();
+      const cursor = normalized === savedInput && savedCursor
+        ? savedCursor
+        : "3";
+      searching = true;
+      setButtons(true);
+      status.textContent = "Starting exact search and saving progress…";
+      worker.postMessage({ type: "start", input: normalized, cursor });
+    });
+
+    stopButton.addEventListener("click", () => {
+      if (!searching) return;
+      status.textContent = "Pausing at the next safe point…";
+      worker.postMessage({ type: "stop" });
+    });
+  </script>
+</body>
+</html>
