@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">Goldbach Partition Finder</string>
+    <string name="title">Goldbach Partition Finder</string>
+    <string name="intro">Find a partition with the smallest possible prime on the left.</string>
+    <string name="input_label">Even integer greater than 5</string>
+    <string name="input_hint">For example: 100</string>
+    <string name="find_partition">Find partition</string>
+    <string name="pause">Pause</string>
+    <string name="initial_status">Enter an even integer to begin.</string>
+    <string name="note">Exact primality checks use trial division. Very large inputs may take far longer than practical. A counterexample is reported only after exhaustive search. Progress is saved on this device, but available storage and device memory limit the input size.</string>
+    <string name="loading">Loading saved progress…</string>
+    <string name="saved_progress">Saved progress found. Resume from candidate %1$s by submitting the same number.</string>
+    <string name="invalid_digits">Enter a whole number using decimal digits only.</string>
+    <string name="invalid_even">Enter an even integer greater than 5.</string>
+    <string name="starting">Starting exact search and saving progress…</string>
+    <string name="search_progress">Searching in ascending order. Next candidate: %1$s. Candidates checked: %2$s. Progress is saved.</string>
+    <string name="found">Partition found: %1$s + %2$s = %3$s. The left prime is the smallest possible.</string>
+    <string name="counterexample">Counterexample: no prime partition exists for %1$s. The exhaustive search completed.</string>
+    <string name="pausing">Pausing at the next safe point…</string>
+    <string name="paused">Paused. Progress saved; submit the same number to resume from %1$s.</string>
+    <string name="load_error">Could not read saved progress: %1$s</string>
+    <string name="search_error">Search stopped: %1$s</string>
+</resources>
